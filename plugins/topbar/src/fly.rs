@@ -1645,17 +1645,23 @@ fn opening_opacity(now: u64) -> f32 {
 unsafe fn anim_step(hw: HWND) {
     let now = now_ms();
     let (g, gt0, gpos) = GHOST.get();
+    let glass = style().apple();
     if hw == g {
         let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
         let q = t * t;
-        SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA);
+        if glass { fade_layer(hw, ((1.0 - q) * 255.0) as u8) } else { SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA); }
         SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
             kill_ghost();
         }
     } else if hw == FH.get() {
         let p = opening_opacity(now);
-        SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
+        if glass {
+            // per-pixel glass: the opening fade is part of the painted alpha, so repaint the frame instead of LWA_ALPHA
+            RedrawWindow(hw, null(), null_mut(), RDW_INVALIDATE | RDW_UPDATENOW);
+        } else {
+            SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
+        }
         let (x, y) = FIN.get();
         SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if now.saturating_sub(T0.get()) >= 220 {
@@ -1801,7 +1807,9 @@ pub fn toggle(k: Kind) {
         let fy = if vert() && k == Kind::Menu { (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8)) } else { pop_y(h) }; // above the bar (below it at the top of the screen)
         let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         if hw.is_null() { return; }
-        SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
+        if !style().apple() {
+            SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in (glass uses per-pixel alpha)
+        }
         if k == Kind::Start {
             // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
             DragAcceptFiles(hw, 1);
@@ -1814,7 +1822,10 @@ pub fn toggle(k: Kind) {
         FIN.set((x, fy));
         FIN_TOP.set(at_top());
         T0.set(now_ms());
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+        // the glass styles round the corners with an anti-aliased per-pixel alpha mask (present_glass); others use a region
+        if !style().apple() {
+            SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+        }
         FH.set(hw);
         FLY.set(Some(k));
         begin_state_reads(hw, k);
@@ -2260,17 +2271,85 @@ impl QuickState {
     }
 }
 
+/// One premultiplied layer frame for the macOS 27 glass flyouts: the background fades to `alpha`, what was drawn over it
+/// stays crisp, and the rounded-rect corners are anti-aliased through a per-pixel alpha mask (no 1-bit window region).
+unsafe fn present_glass(hw: HWND, dc: HDC, bits: *mut u32, bg: &[u32], cr: RECT, alpha: u8, rad: i32) {
+    layer(hw, true);
+    GdiFlush();
+    let (w, h) = (cr.right, cr.bottom);
+    let px = std::slice::from_raw_parts_mut(bits, bg.len());
+    px.iter_mut().zip(bg).for_each(|(p, &b)| *p = composite_pixel(b, *p, alpha));
+    let rad = rad.min(w).min(h) as f32;
+    if rad > 0.0 {
+        for y in 0..h {
+            let yc = y as f32 + 0.5;
+            let dy = if yc < rad { rad - yc } else if yc > h as f32 - rad { yc - (h as f32 - rad) } else { 0.0 };
+            if dy <= 0.0 {
+                continue;
+            }
+            for x in 0..w {
+                let xc = x as f32 + 0.5;
+                if xc >= rad && xc <= w as f32 - rad {
+                    continue;
+                }
+                let dx = if xc < rad { rad - xc } else { xc - (w as f32 - rad) };
+                let cov = (rad - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+                if cov >= 1.0 {
+                    continue;
+                }
+                let i = (y * w + x) as usize;
+                let p = px[i];
+                let ch = |s: u32| ((((p >> s) & 255) as f32) * cov).round() as u32;
+                px[i] = ((((p >> 24) & 255) as f32 * cov).round() as u32) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0);
+            }
+        }
+    }
+    let size = SIZE { cx: w, cy: h };
+    let from = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    UpdateLayeredWindow(hw, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA);
+}
+
+/// Fades an already-presented per-pixel layer window by scaling its whole content alpha.
+unsafe fn fade_layer(hw: HWND, a: u8) {
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: a, AlphaFormat: AC_SRC_ALPHA as u8 };
+    UpdateLayeredWindow(hw, null_mut(), null(), null(), null_mut(), null(), 0, &blend, ULW_ALPHA);
+}
+
 unsafe fn paint(hw: HWND, k: Kind) {
     let mut ps: PAINTSTRUCT = zeroed();
     let wdc = BeginPaint(hw, &mut ps);
     let mut cr: RECT = zeroed();
     GetClientRect(hw, &mut cr);
     BUSY.set(false);
-    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
+    let glass = style().apple();
+    let (dc, bmp, bits) = if glass {
+        let (b, bits) = back_buffer(wdc, cr.right, cr.bottom, true);
+        (CreateCompatibleDC(wdc), b, bits)
+    } else {
+        (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom), null_mut())
+    };
     let old = SelectObject(dc, bmp);
-    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
-    fill(dc, inset(cr, 1), pal().bg, sc(16));
-    winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
+    let mut gbg: Vec<u32> = Vec::new();
+    if glass {
+        // macOS 27 liquid glass: no picture behind, just a milky translucent tint that lightens toward the top with a
+        // thin specular catch along the upper edge; the wallpaper behind shows through at ~55-60 %
+        let light = style().light();
+        let (top, bot) = if light { (rgb(252, 252, 255), rgb(230, 235, 246)) } else { (rgb(50, 53, 66), rgb(20, 21, 28)) };
+        for y in 0..cr.bottom {
+            let t = (y as f32 / sc(140) as f32).min(1.0);
+            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(top, bot, t), 0);
+        }
+        let hi = mix(if light { rgb(255, 255, 255) } else { rgb(186, 196, 222) }, pal().bg, if light { 0.28 } else { 0.55 });
+        fill(dc, RECT { left: sc(20), top: sc(1), right: cr.right - sc(20), bottom: sc(1) + 1 }, hi, 0);
+        let lo = mix(pal().bg, rgb(0, 0, 0), if light { 0.18 } else { 0.5 });
+        fill(dc, RECT { left: sc(20), top: cr.bottom - 2, right: cr.right - sc(20), bottom: cr.bottom - 1 }, lo, 0);
+        gbg = background(bits, cr.right, cr.bottom);
+    } else {
+        fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
+        fill(dc, inset(cr, 1), pal().bg, sc(16));
+        winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
+    }
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
@@ -2927,7 +3006,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
         }
     }
 
-    BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+    if glass {
+        let fade = if hw == FH.get() { opening_opacity(now_ms()) } else { 1.0 };
+        let base = if style().light() { 168.0 } else { 148.0 };
+        let alpha = ((base * fade).round() as u8).max(6);
+        present_glass(hw, dc, bits, &gbg, cr, alpha, sc(17));
+    } else {
+        BitBlt(wdc, 0, 0, cr.right, cr.bottom, dc, 0, 0, SRCCOPY);
+    }
     SelectObject(dc, of);
     for f in [f_txt, f_small, f_glyph, f_title, f_big, f_semi, f_head, f_gs, f_label] {
         DeleteObject(f);

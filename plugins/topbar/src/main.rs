@@ -3388,7 +3388,7 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
 
 /// A layered window is driven either by SetLayeredWindowAttributes or by UpdateLayeredWindow; changing over takes a
 /// fresh WS_EX_LAYERED. GetLayeredWindowAttributes succeeds only in the first mode.
-unsafe fn layer(hwnd: HWND, per_pixel: bool) {
+pub(crate) unsafe fn layer(hwnd: HWND, per_pixel: bool) {
     if (GetLayeredWindowAttributes(hwnd, null_mut(), null_mut(), null_mut()) != 0) == per_pixel {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
@@ -3427,7 +3427,7 @@ pub(crate) unsafe fn background(bits: *mut u32, w: i32, h: i32) -> Vec<u32> {
 
 /// One premultiplied pixel: the background fades to `a`, whatever was drawn over it stays solid. GDI leaves alpha 0
 /// on what it draws, so a pixel counts as drawn when its colour differs from the background's.
-fn composite_pixel(bg: u32, fg: u32, a: u8) -> u32 {
+pub(crate) fn composite_pixel(bg: u32, fg: u32, a: u8) -> u32 {
     let (rgb, fa, a) = (fg & 0x00FF_FFFF, fg >> 24, a as u32);
     if fa == 0 {
         if rgb != bg {

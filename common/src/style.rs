@@ -640,9 +640,9 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
         let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
         let (top, bot) = if light { (rgb(255, 255, 255), rgb(208, 220, 240)) } else { (rgb(74, 78, 98), rgb(14, 15, 22)) };
         let glows: [(u32, f32, f32, f32); 3] = if light {
-            [(rgb(96, 168, 255), 0.34, 0.14, 0.46), (rgb(178, 132, 255), 0.26, 0.58, 0.52), (rgb(255, 148, 200), 0.22, 0.94, 0.34)]
+            [(rgb(96, 168, 255), 0.20, 0.14, 0.46), (rgb(178, 132, 255), 0.14, 0.58, 0.52), (rgb(255, 148, 200), 0.12, 0.94, 0.34)]
         } else {
-            [(rgb(58, 134, 255), 0.46, 0.14, 0.48), (rgb(142, 82, 255), 0.36, 0.58, 0.56), (rgb(255, 78, 168), 0.28, 0.94, 0.34)]
+            [(rgb(58, 134, 255), 0.28, 0.14, 0.48), (rgb(142, 82, 255), 0.20, 0.58, 0.56), (rgb(255, 78, 168), 0.14, 0.94, 0.34)]
         };
         unsafe {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
