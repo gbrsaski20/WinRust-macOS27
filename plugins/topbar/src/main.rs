@@ -3568,12 +3568,9 @@ unsafe fn paint(hwnd: HWND) {
             }
             if i == 0 {
                 if style().apple() {
-                    // macOS 27: the Apple mark on a soft glass tile, lit softly; grows on hover, squeezes on click, lifts a pixel
+                    // macOS 27: the Apple mark directly on the glass, lit softly; grows on hover, squeezes on click, lifts a pixel
                     let px = ((icon_sc(17) as f32) * (1.0 + 0.16 * th) * (1.0 - 0.20 * tp)) as i32;
                     let (cx, cy) = ((r.left + r.right) / 2, mid - (sc(1) as f32 * th) as i32);
-                    let ts = ((icon_sc(20) as f32) * (1.0 + 0.08 * th) * (1.0 - 0.10 * tp)) as i32;
-                    let tile = mix(mix(pal().bg, pal().text, 0.16), pal().active, th);
-                    fill(dc, RECT { left: cx - ts / 2, top: cy - ts / 2, right: cx + ts / 2, bottom: cy + ts / 2 }, tile, sc(14));
                     apple_logo(dc, cx, cy, px, mix(pal().text, pal().accent, 0.35));
                     continue;
                 }
@@ -3609,13 +3606,6 @@ unsafe fn paint(hwnd: HWND) {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
                 let isz = (icon_px().min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
                 let lift = (sc(1) as f32 * th) as i32;
-                if style().apple() {
-                    // rounded glass app tile behind each icon (like the liquid-glass taskbar concept)
-                    let ts = isz + sc(10);
-                    let ty = mid - sc(2) - lift - ts / 2;
-                    let tile = mix(mix(pal().bg, pal().text, 0.12), pal().active, th);
-                    fill(dc, RECT { left: x + (bw - ts) / 2, top: ty, right: x + (bw + ts) / 2, bottom: ty + ts }, tile, sc(13));
-                }
                 if !ic.is_null() {
                     DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - lift, ic, isz, isz, 0, null_mut(), DI_NORMAL);
                 }
