@@ -54,9 +54,10 @@ use windows_sys::Win32::{
         Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute},
         Gdi::*,
         GdiPlus::{
-            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
-            GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
-            GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
+            FillModeAlternate, GdipAddPathArc, GdipAddPathBezier, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
+            GdipDeletePath, GdipFillEllipse, GdipFillPath, GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath,
+            GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
+            GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
         },
     },
     NetworkManagement::WiFi::*,
@@ -81,9 +82,9 @@ fn at_top() -> bool {
 fn vert() -> bool {
     matches!(i18n::style::side(), i18n::style::Side::Left | i18n::style::Side::Right)
 }
-/// The floating dock (a pill in the middle of the bottom edge).
+/// The floating dock (a pill in the middle of the bottom edge). The macOS 27 glass styles float like it.
 fn dock() -> bool {
-    style() == Style::Dock && i18n::style::side() == i18n::style::Side::Bottom
+    (style() == Style::Dock || style().apple()) && i18n::style::side() == i18n::style::Side::Bottom
 }
 /// Screen x of a side bar's current left edge, slid away by the show/hide animation.
 unsafe fn bar_x() -> i32 {
@@ -2525,7 +2526,9 @@ unsafe fn hv(key: i32, on: bool) -> f32 {
         let e = m.entry(key).or_insert((0.0, now));
         let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
         e.1 = now;
-        e.0 = if e.0 < target { (e.0 + dt / 130.0).min(target) } else { (e.0 - dt / 180.0).max(target) };
+        // the macOS 27 styles feel springier: a quicker attack and a softer settle
+        let (inn, out) = if style().apple() { (92.0, 150.0) } else { (130.0, 180.0) };
+        e.0 = if e.0 < target { (e.0 + dt / inn).min(target) } else { (e.0 - dt / out).max(target) };
         e.0
     });
     if v != target {
@@ -2943,10 +2946,57 @@ pub(crate) unsafe fn bring(w: HWND) {
     }
 }
 
+/// The Apple mark (bezier apple silhouette plus leaf), centred at (cx, cy), `px` tall, in colour `c` (COLORREF).
+/// Drawn through GDI+ for smooth anti-aliased curves; falls back to a plain disc if GDI+ is unavailable.
+unsafe fn apple_logo(dc: HDC, cx: i32, cy: i32, px: i32, c: u32) {
+    let mut g: *mut GpGraphics = null_mut();
+    if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        fill(dc, RECT { left: cx - px / 2, top: cy - px / 2, right: cx + px / 2, bottom: cy + px / 2 }, c, px / 2);
+        return;
+    }
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    let (s, ox, oy) = (px as f32 * 0.5, cx as f32, cy as f32);
+    let argb = 0xFF00_0000 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255);
+    let mut br: *mut GpSolidFill = null_mut();
+    GdipCreateSolidFill(argb, &mut br);
+    // apple body: a dimple at the top, two shoulders, widest at the upper third, two rounded lobes below
+    let mut path: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut path);
+    let (mut px0, mut py0) = (0.0f32, -0.52f32);
+    let mut seg = |c1x: f32, c1y: f32, c2x: f32, c2y: f32, ex: f32, ey: f32| {
+        GdipAddPathBezier(path, ox + px0 * s, oy + py0 * s, ox + c1x * s, oy + c1y * s, ox + c2x * s, oy + c2y * s, ox + ex * s, oy + ey * s);
+        px0 = ex;
+        py0 = ey;
+    };
+    seg(0.14, -0.74, 0.30, -0.90, 0.50, -0.88);
+    seg(0.82, -0.86, 1.00, -0.48, 0.96, -0.06);
+    seg(0.92, 0.34, 0.74, 0.68, 0.46, 0.84);
+    seg(0.32, 0.92, 0.14, 0.78, 0.0, 0.66);
+    seg(-0.14, 0.78, -0.32, 0.92, -0.46, 0.84);
+    seg(-0.74, 0.68, -0.92, 0.34, -0.96, -0.06);
+    seg(-1.00, -0.48, -0.82, -0.86, -0.50, -0.88);
+    seg(-0.30, -0.90, -0.14, -0.74, 0.0, -0.52);
+    GdipClosePathFigure(path);
+    GdipFillPath(g, br as *mut GpBrush, path);
+    GdipDeletePath(path);
+    // leaf: a tilted teardrop above the dimple, following the same fill colour
+    let mut leaf: *mut GpPath = null_mut();
+    GdipCreatePath(FillModeAlternate, &mut leaf);
+    GdipAddPathBezier(leaf, ox - 0.10 * s, oy - 0.60 * s, ox + 0.02 * s, oy - 0.94 * s, ox + 0.22 * s, oy - 1.08 * s, ox + 0.44 * s, oy - 1.08 * s);
+    GdipAddPathBezier(leaf, ox + 0.46 * s, oy - 0.84 * s, ox + 0.24 * s, oy - 0.64 * s, ox - 0.10 * s, oy - 0.60 * s, ox - 0.10 * s, oy - 0.60 * s);
+    GdipClosePathFigure(leaf);
+    GdipFillPath(g, br as *mut GpBrush, leaf);
+    GdipDeletePath(leaf);
+    GdipDeleteBrush(br as *mut GpBrush);
+    GdipDeleteGraphics(g);
+}
+
 /// Fills `r` (right / bottom exclusive) in colour `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased
 /// through GDI+. Plain GDI for square boxes and when GDI+ is not available.
 unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
-    let rad = if style().square() { 0 } else { rad };
+    // the macOS 27 looks use softer, rounder corners (closer to Apple's continuous curvature)
+    let rad = if style().square() { 0 } else if style().apple() { (rad as f32 * 1.3).round() as i32 } else { rad };
     let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     if w <= 0.0 || h <= 0.0 {
         return;
@@ -3284,15 +3334,24 @@ unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     SelectObject(dc, bmp); // the DC's first bitmap is the stock 1x1 one: nothing to give back
     BG.set((dc, bmp, key));
     // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
-    let lit = mix(pal().bg, pal().text, 0.045);
+    let apple = style().apple();
+    let lit = mix(pal().bg, pal().text, if apple { 0.11 } else { 0.045 });
     if vert() {
         fill(dc, cr, pal().bg, 0);
     } else {
         for y in 0..h {
-            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(lit, pal().bg, (y as f32 / sc(18) as f32).min(1.0)), 0);
+            let depth = (y as f32 / sc(if apple { 28 } else { 18 }) as f32).min(1.0);
+            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(lit, pal().bg, depth), 0);
         }
     }
     winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
+    if apple && !vert() {
+        // liquid-glass rim: a bright specular catch near the top edge and a soft shade along the bottom
+        let rim_top = mix(pal().bg, pal().text, if style().light() { 0.62 } else { 0.34 });
+        fill(dc, RECT { left: sc(16), top: sc(1), right: cr.right - sc(16), bottom: sc(1) + 1 }, rim_top, 0);
+        let rim_bot = mix(pal().bg, rgb(0, 0, 0), if style().light() { 0.10 } else { 0.38 });
+        fill(dc, RECT { left: sc(16), top: h - 1, right: cr.right - sc(16), bottom: h }, rim_bot, 0);
+    }
     if vert() {
         // the hairline faces the windows
         let x = if i18n::style::side() == i18n::style::Side::Left { cr.right - 1 } else { 0 };
@@ -3405,9 +3464,10 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
     UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0
 }
 
-/// The background's alpha for the chosen bar opacity.
+/// The background's alpha for the chosen bar opacity. The macOS 27 glass styles keep a little translucency even at 100 %.
 pub(crate) fn bar_alpha() -> u8 {
-    (255 * i18n::style::bar_opacity() as u32 / 100) as u8
+    let o = i18n::style::bar_opacity() as u32;
+    if i18n::style::style().apple() && o >= 100 { 226 } else { (255 * o / 100) as u8 }
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -3419,7 +3479,7 @@ unsafe fn paint(hwnd: HWND) {
     BUSY.set(false);
     let alpha = bar_alpha();
     let dc = CreateCompatibleDC(wdc);
-    let (bmp, bits) = back_buffer(wdc, cr.right, h, alpha < 255);
+    let (bmp, bits) = back_buffer(wdc, cr.right, h, alpha < 255 || style().apple());
     let old = SelectObject(dc, bmp);
     // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
     BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
@@ -3479,6 +3539,13 @@ unsafe fn paint(hwnd: HWND) {
                 fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
             }
             if i == 0 {
+                if style().apple() {
+                    // macOS 27: the Apple mark, lit softly; grows on hover, squeezes on click, lifts a pixel
+                    let px = ((icon_sc(17) as f32) * (1.0 + 0.16 * th) * (1.0 - 0.20 * tp)) as i32;
+                    let (cx, cy) = ((r.left + r.right) / 2, mid - (sc(1) as f32 * th) as i32);
+                    apple_logo(dc, cx, cy, px, mix(pal().text, pal().accent, 0.35));
+                    continue;
+                }
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
                 let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
                 let (g, cx) = (sc(1).max(1), (r.left + r.right) / 2);

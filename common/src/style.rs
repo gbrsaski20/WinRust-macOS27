@@ -21,9 +21,11 @@ pub enum Style {
     Win7,     // BETA: Aero-like glass blue
     Win11Light,
     Win11Dark,
+    MacLight, // macOS 27 (light): liquid glass, soft aurora, Apple blue
+    MacDark,  // macOS 27 (dark): liquid glass, soft aurora, Apple blue
 }
 
-pub const ALL: [Style; 10] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark];
+pub const ALL: [Style; 12] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::MacLight, Style::MacDark];
 
 impl Style {
     pub fn name(self) -> &'static str {
@@ -38,6 +40,8 @@ impl Style {
             Style::Win7 => "win7",
             Style::Win11Light => "win11-light",
             Style::Win11Dark => "win11-dark",
+            Style::MacLight => "macos-light",
+            Style::MacDark => "macos-dark",
         }
     }
     /// Unknown or empty text (no file yet, a hand edit) is the normal style.
@@ -58,7 +62,11 @@ impl Style {
     }
     /// Dark text on a light background.
     pub fn light(self) -> bool {
-        matches!(self, Style::Road | Style::Win98 | Style::Win11Light)
+        matches!(self, Style::Road | Style::Win98 | Style::Win11Light | Style::MacLight)
+    }
+    /// The Apple / macOS 27 liquid-glass looks (floating dock, glass sheen, springy motion).
+    pub fn apple(self) -> bool {
+        matches!(self, Style::MacLight | Style::MacDark)
     }
 }
 
@@ -362,7 +370,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
-pub const PALS: [Pal; 10] = [
+pub const PALS: [Pal; 12] = [
     // normal: graphite with the Apple system blue
     Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147) },
     // terminal: green on black
@@ -383,6 +391,10 @@ pub const PALS: [Pal; 10] = [
     Pal { bg: rgb(243, 243, 243), line: rgb(229, 229, 229), hover: rgb(234, 234, 234), active: rgb(214, 214, 214), accent: rgb(0, 103, 192), text: rgb(26, 26, 26), dim: rgb(97, 97, 97) },
     // Windows 11 dark: charcoal surfaces and the brighter dark-mode system accent
     Pal { bg: rgb(32, 32, 32), line: rgb(59, 59, 59), hover: rgb(42, 42, 42), active: rgb(51, 51, 51), accent: rgb(96, 205, 255), text: rgb(255, 255, 255), dim: rgb(157, 157, 157) },
+    // macOS 27 light: cool white glass, hairline grey, Apple system blue
+    Pal { bg: rgb(246, 246, 248), line: rgb(222, 222, 228), hover: rgb(234, 234, 240), active: rgb(224, 224, 232), accent: rgb(0, 122, 255), text: rgb(28, 28, 30), dim: rgb(134, 134, 139) },
+    // macOS 27 dark: smoked graphite glass, Apple system blue (dark variant)
+    Pal { bg: rgb(28, 28, 30), line: rgb(64, 64, 70), hover: rgb(46, 46, 51), active: rgb(58, 58, 64), accent: rgb(10, 132, 255), text: rgb(255, 255, 255), dim: rgb(152, 152, 157) },
 ];
 
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
@@ -593,7 +605,7 @@ pub fn card() -> u32 {
 
 /// Text and glyphs drawn on an accent fill.
 pub fn on_accent() -> u32 {
-    if style().light() || style() == Style::Ruby { rgb(255, 255, 255) } else { pal().bg }
+    if style().light() || style() == Style::Ruby || style().apple() { rgb(255, 255, 255) } else { pal().bg }
 }
 
 /// `a` moved toward `b` by `t` (0..1), per channel.
@@ -611,7 +623,8 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
     use windows_sys::Win32::Graphics::GdiPlus::*;
     let s = style();
     let ruby = s == Style::Ruby;
-    if !matches!(s, Style::Road | Style::Win98) && !ruby {
+    let apple = s.apple();
+    if !matches!(s, Style::Road | Style::Win98) && !ruby && !apple {
         return;
     }
     let mut g: *mut GpGraphics = std::ptr::null_mut();
@@ -619,6 +632,51 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
         return;
     }
     let argb = |c: u32, a: f32| ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255);
+    if apple {
+        // macOS 27 liquid glass: a cool vertical glass gradient, soft aurora colour pools (blue, violet, rose),
+        // and a white sheen across the upper half. Low alphas keep the text crisp in both light and dark.
+        let light = s.light();
+        let p = pal();
+        let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
+        let (top, bot) = if light { (rgb(255, 255, 255), rgb(224, 230, 242)) } else { (rgb(58, 60, 70), rgb(18, 19, 24)) };
+        let glows: [(u32, f32, f32, f32); 3] = if light {
+            [(rgb(110, 175, 255), 0.20, 0.16, 0.46), (rgb(186, 146, 255), 0.13, 0.60, 0.52), (rgb(255, 168, 208), 0.11, 0.92, 0.34)]
+        } else {
+            [(rgb(64, 136, 255), 0.26, 0.16, 0.48), (rgb(148, 88, 255), 0.18, 0.60, 0.56), (rgb(255, 88, 170), 0.12, 0.92, 0.34)]
+        };
+        unsafe {
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let mut br: *mut GpLineGradient = std::ptr::null_mut();
+            GdipCreateLineBrushI(&Point { X: x, Y: y }, &Point { X: x, Y: y + h }, argb(mix(p.bg, top, 0.75), 1.0), argb(mix(p.bg, bot, 0.85), 1.0), WrapModeTileFlipXY, &mut br);
+            GdipFillRectangleI(g, br as *mut GpBrush, x, y, w, h);
+            GdipDeleteBrush(br as *mut GpBrush);
+            for (c, a, fx, fy) in glows {
+                let cx = x as f32 + w as f32 * fx;
+                let cy = y as f32 + h as f32 * fy;
+                let rx = (w as f32 * 0.42).max(90.0);
+                let ry = (h as f32 * 1.9).max(48.0);
+                let mut path: *mut GpPath = std::ptr::null_mut();
+                GdipCreatePath(FillModeAlternate, &mut path);
+                GdipAddPathEllipse(path, cx - rx, cy - ry, rx * 2.0, ry * 2.0);
+                let mut pg: *mut GpPathGradient = std::ptr::null_mut();
+                GdipCreatePathGradientFromPath(path, &mut pg);
+                GdipSetPathGradientCenterColor(pg, argb(c, a));
+                let mut cnt: i32 = 1;
+                let surround = argb(c, 0.0);
+                GdipSetPathGradientSurroundColorsWithCount(pg, &surround, &mut cnt);
+                GdipSetPathGradientSigmaBlend(pg, 0.0, 1.0);
+                GdipFillPath(g, pg as *mut GpBrush, path);
+                GdipDeleteBrush(pg as *mut GpBrush);
+                GdipDeletePath(path);
+            }
+            let gh = (h / 2).max(1);
+            GdipCreateLineBrushI(&Point { X: x, Y: y }, &Point { X: x, Y: y + gh }, argb(rgb(255, 255, 255), if light { 0.62 } else { 0.22 }), argb(rgb(255, 255, 255), 0.0), WrapModeTileFlipXY, &mut br);
+            GdipFillRectangleI(g, br as *mut GpBrush, x, y, w, gh);
+            GdipDeleteBrush(br as *mut GpBrush);
+            GdipDeleteGraphics(g);
+        }
+        return;
+    }
     if ruby {
         // smooth: a vertical ruby gradient (lighter on top, near-black garnet below) and a soft gloss over the upper third
         let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
@@ -736,6 +794,20 @@ mod tests {
         assert_eq!(PALS[9].bg, rgb(32, 32, 32));
         assert_eq!(PALS[8].accent, rgb(0, 103, 192));
         assert_eq!(PALS[9].accent, rgb(96, 205, 255));
+    }
+
+    #[test]
+    fn macos_27_styles_are_apple_glass_palettes() {
+        assert_eq!(Style::parse("macos-light"), Style::MacLight);
+        assert_eq!(Style::parse("MACOS-DARK"), Style::MacDark);
+        assert!(Style::MacLight.light() && !Style::MacDark.light());
+        assert!(Style::MacLight.apple() && Style::MacDark.apple());
+        assert!(!Style::Normal.apple() && !Style::Win11Dark.apple());
+        assert!(!Style::MacLight.square() && !Style::MacDark.square());
+        assert_eq!(PALS[10].bg, rgb(246, 246, 248));
+        assert_eq!(PALS[11].bg, rgb(28, 28, 30));
+        assert_eq!(PALS[10].accent, rgb(0, 122, 255));
+        assert_eq!(PALS[11].accent, rgb(10, 132, 255));
     }
 
     #[test]

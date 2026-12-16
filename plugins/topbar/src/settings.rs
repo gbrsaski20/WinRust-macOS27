@@ -117,6 +117,8 @@ pub(crate) fn style_name(s: i18n::style::Style) -> &'static str {
         Win7 => "Windows 7",
         Win11Light => t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色"),
         Win11Dark => t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色"),
+        MacLight => t!("macOS 27 (светлая)", "macOS 27 Light", ja: "macOS 27 ライト", pt: "macOS 27 claro", zh: "macOS 27 浅色", es: "macOS 27 claro", de: "macOS 27 Hell", fr: "macOS 27 clair", tr: "macOS 27 açık", tw: "macOS 27 淺色", ko: "macOS 27 라이트"),
+        MacDark => t!("macOS 27 (тёмная)", "macOS 27 Dark", ja: "macOS 27 ダーク", pt: "macOS 27 escuro", zh: "macOS 27 深色", es: "macOS 27 oscuro", de: "macOS 27 Dunkel", fr: "macOS 27 sombre", tr: "macOS 27 koyu", tw: "macOS 27 深色", ko: "macOS 27 다크"),
     }
 }
 
@@ -154,7 +156,8 @@ pub(crate) unsafe fn relook(moved: bool) {
 
 /// Bar transparency. Below 100 % only the background fades: the bar is then drawn with per-pixel alpha (see `present`).
 pub(crate) unsafe fn apply_opacity(hwnd: HWND) {
-    layer(hwnd, i18n::style::bar_opacity() < 100);
+    // the macOS 27 glass styles always use the per-pixel pipeline so the dock can float translucently
+    layer(hwnd, i18n::style::bar_opacity() < 100 || i18n::style::style().apple());
 }
 
 fn pct(v: impl std::fmt::Display) -> String {
