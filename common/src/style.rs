@@ -638,11 +638,11 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
         let light = s.light();
         let p = pal();
         let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
-        let (top, bot) = if light { (rgb(255, 255, 255), rgb(224, 230, 242)) } else { (rgb(58, 60, 70), rgb(18, 19, 24)) };
+        let (top, bot) = if light { (rgb(255, 255, 255), rgb(208, 220, 240)) } else { (rgb(74, 78, 98), rgb(14, 15, 22)) };
         let glows: [(u32, f32, f32, f32); 3] = if light {
-            [(rgb(110, 175, 255), 0.20, 0.16, 0.46), (rgb(186, 146, 255), 0.13, 0.60, 0.52), (rgb(255, 168, 208), 0.11, 0.92, 0.34)]
+            [(rgb(96, 168, 255), 0.34, 0.14, 0.46), (rgb(178, 132, 255), 0.26, 0.58, 0.52), (rgb(255, 148, 200), 0.22, 0.94, 0.34)]
         } else {
-            [(rgb(64, 136, 255), 0.26, 0.16, 0.48), (rgb(148, 88, 255), 0.18, 0.60, 0.56), (rgb(255, 88, 170), 0.12, 0.92, 0.34)]
+            [(rgb(58, 134, 255), 0.46, 0.14, 0.48), (rgb(142, 82, 255), 0.36, 0.58, 0.56), (rgb(255, 78, 168), 0.28, 0.94, 0.34)]
         };
         unsafe {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -670,7 +670,7 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
                 GdipDeletePath(path);
             }
             let gh = (h / 2).max(1);
-            GdipCreateLineBrushI(&Point { X: x, Y: y }, &Point { X: x, Y: y + gh }, argb(rgb(255, 255, 255), if light { 0.62 } else { 0.22 }), argb(rgb(255, 255, 255), 0.0), WrapModeTileFlipXY, &mut br);
+            GdipCreateLineBrushI(&Point { X: x, Y: y }, &Point { X: x, Y: y + gh }, argb(rgb(255, 255, 255), if light { 0.70 } else { 0.30 }), argb(rgb(255, 255, 255), 0.0), WrapModeTileFlipXY, &mut br);
             GdipFillRectangleI(g, br as *mut GpBrush, x, y, w, gh);
             GdipDeleteBrush(br as *mut GpBrush);
             GdipDeleteGraphics(g);

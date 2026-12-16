@@ -1137,9 +1137,11 @@ unsafe fn place(hwnd: HWND) {
     let (x, w) = bar_x_w();
     // the dock has rounded corners, the other styles are a plain strip. DWM smooths them; a window region is a 1-bit mask
     // and left a staircase (#349), so the pill is only for Windows 10, which has no DWM rounding.
-    let corner: i32 = if dock() { 2 } else { 0 }; // DWMWA_WINDOW_CORNER_PREFERENCE: round / default
-    let dwm = DwmSetWindowAttribute(hwnd, 33, &corner as *const i32 as _, 4) == 0;
-    SetWindowRgn(hwnd, if dock() && !dwm { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h()) } else { null_mut() }, 1);
+    // The macOS 27 styles draw a full pill through the per-pixel alpha mask in `present` (anti-aliased, radius = half the height).
+    let glass_pill = style().apple() && dock();
+    let corner: i32 = if dock() && !glass_pill { 2 } else { 0 }; // DWMWA_WINDOW_CORNER_PREFERENCE: round / default
+    let dwm = if glass_pill { true } else { DwmSetWindowAttribute(hwnd, 33, &corner as *const i32 as _, 4) == 0 };
+    SetWindowRgn(hwnd, if dock() && !glass_pill && !dwm { CreateRoundRectRgn(0, 0, w + 1, bar_h() + 1, bar_h(), bar_h()) } else { null_mut() }, 1);
     if vert() {
         SetWindowPos(hwnd, HWND_TOPMOST, bar_x(), 0, bar_h(), cy, SWP_NOACTIVATE | SWP_NOZORDER);
     } else {
@@ -3335,23 +3337,16 @@ unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     BG.set((dc, bmp, key));
     // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
     let apple = style().apple();
-    let lit = mix(pal().bg, pal().text, if apple { 0.11 } else { 0.045 });
+    let lit = mix(pal().bg, pal().text, if apple { if style().light() { 0.55 } else { 0.16 } } else { 0.045 });
     if vert() {
         fill(dc, cr, pal().bg, 0);
     } else {
         for y in 0..h {
-            let depth = (y as f32 / sc(if apple { 28 } else { 18 }) as f32).min(1.0);
+            let depth = (y as f32 / sc(if apple { 24 } else { 18 }) as f32).min(1.0);
             fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(lit, pal().bg, depth), 0);
         }
     }
     winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
-    if apple && !vert() {
-        // liquid-glass rim: a bright specular catch near the top edge and a soft shade along the bottom
-        let rim_top = mix(pal().bg, pal().text, if style().light() { 0.62 } else { 0.34 });
-        fill(dc, RECT { left: sc(16), top: sc(1), right: cr.right - sc(16), bottom: sc(1) + 1 }, rim_top, 0);
-        let rim_bot = mix(pal().bg, rgb(0, 0, 0), if style().light() { 0.10 } else { 0.38 });
-        fill(dc, RECT { left: sc(16), top: h - 1, right: cr.right - sc(16), bottom: h }, rim_bot, 0);
-    }
     if vert() {
         // the hairline faces the windows
         let x = if i18n::style::side() == i18n::style::Side::Left { cr.right - 1 } else { 0 };
@@ -3458,16 +3453,41 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
     GdiFlush();
     let px = std::slice::from_raw_parts_mut(bits, bg.len());
     px.iter_mut().zip(bg).for_each(|(p, &b)| *p = composite_pixel(b, *p, alpha));
+    // macOS 27 glass dock: a full pill silhouette (radius = half the height) through an anti-aliased per-pixel alpha mask,
+    // so the translucent glass rounds smoothly instead of the hard 1-bit window region
+    if i18n::style::style().apple() && cr.right > cr.bottom * 2 {
+        let (w, h) = (cr.right, cr.bottom);
+        let rad = h as f32 * 0.5;
+        for y in 0..h {
+            let dy = y as f32 + 0.5 - rad;
+            for x in 0..w {
+                let xc = x as f32 + 0.5;
+                if xc >= rad && xc <= w as f32 - rad {
+                    continue;
+                }
+                let dx = if xc < rad { rad - xc } else { xc - (w as f32 - rad) };
+                let cov = (rad - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+                if cov >= 1.0 {
+                    continue;
+                }
+                let i = (y * w + x) as usize;
+                let p = px[i];
+                let ch = |s: u32| ((((p >> s) & 255) as f32) * cov).round() as u32;
+                px[i] = ((((p >> 24) & 255) as f32 * cov).round() as u32) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0);
+            }
+        }
+    }
     let size = SIZE { cx: cr.right, cy: cr.bottom };
     let from = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
     UpdateLayeredWindow(hwnd, null_mut(), null(), &size, dc, &from, 0, &blend, ULW_ALPHA) != 0
 }
 
-/// The background's alpha for the chosen bar opacity. The macOS 27 glass styles keep a little translucency even at 100 %.
+/// The background's alpha for the chosen bar opacity. The macOS 27 glass styles stay half translucent even at 100 %
+/// (liquid glass: the wallpaper shows through); the opacity slider scales from there.
 pub(crate) fn bar_alpha() -> u8 {
     let o = i18n::style::bar_opacity() as u32;
-    if i18n::style::style().apple() && o >= 100 { 226 } else { (255 * o / 100) as u8 }
+    if i18n::style::style().apple() { (((255 * o / 100) * 50 / 100) as u8).max(20) } else { (255 * o / 100) as u8 }
 }
 
 unsafe fn paint(hwnd: HWND) {
@@ -3484,6 +3504,14 @@ unsafe fn paint(hwnd: HWND) {
     // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
     BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
     let bg = background(bits, cr.right, h);
+    if style().apple() && !vert() {
+        // crisp specular rim and inner shade drawn after the background snapshot: opaque highlights over the translucent glass
+        let edge = sc(22);
+        let hi = mix(mix(pal().bg, pal().text, 0.5), rgb(255, 255, 255), 0.5);
+        fill(dc, RECT { left: edge, top: sc(1), right: cr.right - edge, bottom: sc(1) + 1 }, hi, 0);
+        let shade = mix(pal().bg, rgb(0, 0, 0), if style().light() { 0.22 } else { 0.55 });
+        fill(dc, RECT { left: edge, top: h - sc(1) - 1, right: cr.right - edge, bottom: h - sc(1) }, shade, 0);
+    }
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);
@@ -3540,9 +3568,12 @@ unsafe fn paint(hwnd: HWND) {
             }
             if i == 0 {
                 if style().apple() {
-                    // macOS 27: the Apple mark, lit softly; grows on hover, squeezes on click, lifts a pixel
+                    // macOS 27: the Apple mark on a soft glass tile, lit softly; grows on hover, squeezes on click, lifts a pixel
                     let px = ((icon_sc(17) as f32) * (1.0 + 0.16 * th) * (1.0 - 0.20 * tp)) as i32;
                     let (cx, cy) = ((r.left + r.right) / 2, mid - (sc(1) as f32 * th) as i32);
+                    let ts = ((icon_sc(20) as f32) * (1.0 + 0.08 * th) * (1.0 - 0.10 * tp)) as i32;
+                    let tile = mix(mix(pal().bg, pal().text, 0.16), pal().active, th);
+                    fill(dc, RECT { left: cx - ts / 2, top: cy - ts / 2, right: cx + ts / 2, bottom: cy + ts / 2 }, tile, sc(14));
                     apple_logo(dc, cx, cy, px, mix(pal().text, pal().accent, 0.35));
                     continue;
                 }
@@ -3577,8 +3608,16 @@ unsafe fn paint(hwnd: HWND) {
             } else {
                 // squeezes a little on click, lifts a pixel on hover; the size itself never changes
                 let isz = (icon_px().min(bw - sc(6)).min(bot - top - sc(4)) as f32 * (1.0 - 0.10 * tp)) as i32;
+                let lift = (sc(1) as f32 * th) as i32;
+                if style().apple() {
+                    // rounded glass app tile behind each icon (like the liquid-glass taskbar concept)
+                    let ts = isz + sc(10);
+                    let ty = mid - sc(2) - lift - ts / 2;
+                    let tile = mix(mix(pal().bg, pal().text, 0.12), pal().active, th);
+                    fill(dc, RECT { left: x + (bw - ts) / 2, top: ty, right: x + (bw + ts) / 2, bottom: ty + ts }, tile, sc(13));
+                }
                 if !ic.is_null() {
-                    DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - (sc(1) as f32 * th) as i32, ic, isz, isz, 0, null_mut(), DI_NORMAL);
+                    DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2) - lift, ic, isz, isz, 0, null_mut(), DI_NORMAL);
                 }
                 if !b.wins.is_empty() {
                     let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
